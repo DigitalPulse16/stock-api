@@ -1,0 +1,27 @@
+name: Morning Intraday Briefing
+
+on:
+  schedule:
+    # 03:48 UTC = 09:18 IST (UTC+5:30), Mon-Fri
+    - cron: "48 3 * * 1-5"
+  workflow_dispatch:  # manual trigger from GitHub UI
+
+jobs:
+  send-briefing:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+      - name: Send briefing
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          ENABLE_TELEGRAM: "true"
+          BRIEFING_DRY_RUN: "false"
+          BRIEFING_TOP_N: "10"
+        run: python -m app.cli send-briefing
