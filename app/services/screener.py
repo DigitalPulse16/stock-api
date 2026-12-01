@@ -7,6 +7,7 @@ best candidates for the day with an actionable buy/sell plan (entry, target,
 stoploss, risk:reward).
 """
 import logging
+import time as _time
 from datetime import datetime, time, timedelta, timezone
 from typing import List, Dict, Any, Optional, Tuple
 
@@ -21,6 +22,8 @@ from app.services.technical_analysis import (
 )
 
 logger = logging.getLogger(__name__)
+# Quiet noisy yfinance download errors (we handle failures ourselves)
+logging.getLogger("yfinance").setLevel(logging.CRITICAL)
 
 IST = timezone(timedelta(hours=5, minutes=30))
 
@@ -28,13 +31,10 @@ IST = timezone(timedelta(hours=5, minutes=30))
 CHUNK_SIZE = 15
 
 
-def _download_universe(symbols: List[str], period: str = "2d", interval: str = "5m") -> Dict[str, pd.DataFrame]:
-    """Download OHLCV for many tickers; return {ticker: df}."""
-    tickers = nse_tickers(symbols)
+def _download_chunk(chunk: List[str], period: str, interval: str) -> Dict[str, pd.DataFrame]:
+    """Download one chunk with retries; return {ticker: df}."""
     result: Dict[str, pd.DataFrame] = {}
-    # chunk
-    for i in range(0, len(tickers), CHUNK_SIZE):
-        chunk = tickers[i:i + CHUNK_SIZE]
+    for attempt in range(3):
         try:
             df = yf.download(
                 tickers=chunk,
@@ -43,44 +43,69 @@ def _download_universe(symbols: List[str], period: str = "2d", interval: str = "
                 auto_adjust=True,
                 progress=False,
                 group_by="ticker",
-                threads=True,
+                threads=False,
             )
         except Exception as exc:
-            logger.warning("chunk download failed: %s", exc)
+            logger.warning("chunk download attempt %d failed: %s", attempt + 1, exc)
+            _time.sleep(2 ** attempt)
             continue
         if df is None or df.empty:
+            _time.sleep(2 ** attempt)
             continue
 
-        # Determine if single or multi
+        # Determine layout
         if isinstance(df.columns, pd.MultiIndex) and df.columns.nlevels >= 2:
-            # level 0 = field, level 1 = ticker (group_by ticker => ticker first? check)
-            # With group_by='ticker', columns are (ticker, field)
             top = df.columns.get_level_values(0)
-            # detect layout
             if set(top.unique()) & set(chunk):
-                # ticker-first
                 for t in chunk:
                     if t not in df.columns.get_level_values(0):
                         continue
-                    sub = df[t].copy()
-                    sub = _clean_df(sub)
+                    sub = _clean_df(df[t].copy())
                     if sub is not None and len(sub) >= 20:
                         result[t] = sub
             else:
-                # field-first
                 for t in chunk:
                     try:
-                        sub = df.xs(t, level=1, axis=1).copy()
+                        sub = _clean_df(df.xs(t, level=1, axis=1).copy())
                     except Exception:
                         continue
-                    sub = _clean_df(sub)
                     if sub is not None and len(sub) >= 20:
                         result[t] = sub
         else:
-            # single ticker
+            # single ticker in chunk
             sub = _clean_df(df)
             if sub is not None and len(sub) >= 20 and len(chunk) == 1:
                 result[chunk[0]] = sub
+
+        # If we got at least some, accept; otherwise retry
+        if result:
+            return result
+        _time.sleep(2 ** attempt)
+
+    # Fallback: per-ticker downloads
+    for t in chunk:
+        if t in result:
+            continue
+        try:
+            sdf = yf.download(t, period=period, interval=interval, auto_adjust=True, progress=False)
+            sub = _clean_df(sdf)
+            if sub is not None and len(sub) >= 20:
+                result[t] = sub
+        except Exception:
+            continue
+        _time.sleep(0.3)
+    return result
+
+
+def _download_universe(symbols: List[str], period: str = "2d", interval: str = "5m") -> Dict[str, pd.DataFrame]:
+    """Download OHLCV for many tickers; return {ticker: df}."""
+    tickers = nse_tickers(symbols)
+    result: Dict[str, pd.DataFrame] = {}
+    for i in range(0, len(tickers), CHUNK_SIZE):
+        chunk = tickers[i:i + CHUNK_SIZE]
+        got = _download_chunk(chunk, period, interval)
+        result.update(got)
+        _time.sleep(0.5)
     return result
 
 

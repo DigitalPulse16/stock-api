@@ -118,7 +118,7 @@ def send_telegram(text: str, dry_run: Optional[bool] = None) -> Dict[str, Any]:
             "parse_mode": "Markdown",
             "disable_web_page_preview": True,
         }
-        for attempt in range(3):
+        for attempt in range(5):
             try:
                 with httpx.Client(timeout=30) as client:
                     r = client.post(url, json=payload)
