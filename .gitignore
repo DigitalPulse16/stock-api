@@ -22,5 +22,8 @@ __pycache__/
 Thumbs.db
 .DS_Store
 
+# Logs
+briefing.log
+
 # Alembic local
 alembic/versions/*.pyc
